@@ -22,6 +22,7 @@ namespace StageManager
 
 		private const int WM_COMMAND = 0x111;
 		private IntPtr _desktopViewHandle;
+		private bool _hiddenByUs;
 
 		public void TrySetDesktopView(IntPtr handle)
 		{
@@ -50,14 +51,21 @@ namespace StageManager
 
 		public void ShowIcons()
 		{
-			if (!GetDesktopIconsVisible())
+			// only restore icons if we are the ones who hid them; otherwise leave the
+			// user's own preference (icons already hidden before we started) untouched
+			if (!GetDesktopIconsVisible() && _hiddenByUs)
 				ToggleDesktopIcons();
+
+			_hiddenByUs = false;
 		}
 
 		public void HideIcons()
 		{
 			if (GetDesktopIconsVisible())
+			{
 				ToggleDesktopIcons();
+				_hiddenByUs = true;
+			}
 		}
 
 		static IntPtr GetDesktopSHELLDLL_DefView()
