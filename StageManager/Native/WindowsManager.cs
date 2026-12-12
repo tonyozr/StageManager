@@ -94,6 +94,10 @@ namespace StageManager.Native
 				if (Win32Helper.IsAppWindow(handle))
 				{
 					RegisterWindow(handle, false);
+
+					// in case a previous instance crashed before it could do that
+					if (_windows.ContainsKey(handle))
+						Win32Helper.SetTransitions(handle, true);
 				}
 				return true;
 			}, IntPtr.Zero);

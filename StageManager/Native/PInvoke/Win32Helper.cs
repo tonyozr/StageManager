@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
@@ -6,6 +7,7 @@ namespace StageManager.Native.PInvoke
 {
     public static class Win32Helper
     {
+        private static readonly ConcurrentDictionary<IntPtr, bool> _withoutTransitions = new ConcurrentDictionary<IntPtr, bool>();
 
         public static void QuitApplication(IntPtr hwnd)
         {
@@ -70,8 +72,22 @@ namespace StageManager.Native.PInvoke
         /// </summary>
         public static void SetTransitions(IntPtr hwnd, bool enabled)
         {
+            if (enabled)
+                _withoutTransitions.TryRemove(hwnd, out _);
+            else
+                _withoutTransitions[hwnd] = true;
+
             var disabled = enabled ? 0 : 1;
             Interop.NativeMethods.DwmSetWindowAttribute(hwnd, (int)Win32.DwmWindowAttribute.DWMWA_TRANSITIONS_FORCEDISABLED, ref disabled, sizeof(int));
+        }
+
+        /// <summary>
+        /// Has to be called before exiting, the windows would stay without animations until they are closed otherwise
+        /// </summary>
+        public static void RestoreAllTransitions()
+        {
+            foreach (var hwnd in _withoutTransitions.Keys)
+                SetTransitions(hwnd, true);
         }
 
         public static async Task RestoreTransitionsLater(IntPtr hwnd)

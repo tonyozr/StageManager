@@ -76,6 +76,8 @@ namespace StageManager
 
 			trayIcon.Dispose();
 
+			Win32Helper.RestoreAllTransitions();
+
 			// null if this is a second instance, which is shut down right away
 			SceneManager?.Stop();
 
@@ -275,6 +277,9 @@ namespace StageManager
 			_hook.MousePressed -= OnMousePressed;
 			_hook.MouseReleased -= OnMouseReleased;
 			_hook.KeyPressed -= OnKeyPressed;
+
+			// the mouse button won't be noticed to be released anymore
+			EnableTransitionsLater();
 
 			try
 			{

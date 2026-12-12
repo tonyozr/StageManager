@@ -19,6 +19,7 @@ namespace StageManager
 	internal sealed class WindowDragPreview : IDisposable
 	{
 		private const double PREVIEW_OPACITY = 0.94;
+		private const int PICTURE_DELAY = 70;
 		private const double HIGHLIGHT_OPACITY = 0.35;
 
 		// distance behind the sidebar after which the preview has reached its full drag size
@@ -43,6 +44,7 @@ namespace StageManager
 
 		private IntPtr _thumbnail;
 		private bool _followSource;
+		private bool _frozen;
 		private bool _disposed;
 
 		/// <param name="source">The window which is being dragged</param>
@@ -152,6 +154,7 @@ namespace StageManager
 		{
 			await EnterAsync(async () =>
 			{
+				await FreezeAsync(new[] { this });
 				await showWindow();
 				return true;
 			});
@@ -160,6 +163,7 @@ namespace StageManager
 		/// <summary>
 		/// Like <see cref="DropAsync"/>, but if the action returns false the window is not shown.
 		/// The preview stays where it is in that case and this returns false.
+		/// The action has to call <see cref="FreezeAsync"/> before it shows the window.
 		/// </summary>
 		public async Task<bool> EnterAsync(Func<Task<bool>> showWindow)
 		{
@@ -179,15 +183,21 @@ namespace StageManager
 					_highlightOpacity.Target = 0;
 				}
 
-				await Wait(240);
+				await Wait(250);
 
 				// the preview covers the system's own restore animation
 				entered = await showWindow();
 				if (!entered)
+				{
+					Unfreeze();
 					return false;
+				}
+
+				// the window has its own shadow now
+				_preview.RemoveShadow();
 
 				_followSource = true;
-				await Wait(200);
+				await Wait(220);
 
 				_previewOpacity.Target = 0;
 				await Wait(140);
@@ -229,6 +239,62 @@ namespace StageManager
 			}
 		}
 
+		/// <summary>
+		/// Replaces live previews which arrived at their target by pictures of them. Apps need a moment to draw their
+		/// window after it was restored, and the live previews would show the empty windows until then.
+		/// </summary>
+		public static async Task FreezeAsync(IReadOnlyCollection<WindowDragPreview> previews)
+		{
+			foreach (var preview in previews)
+				preview.Arrive();
+
+			NativeMethods.DwmFlush();
+
+			var frozen = previews.Where(p => p.TakePicture()).ToArray();
+
+			// The pictures have to be on the screen before the live previews above them disappear. It takes
+			// the DWM some frames to pick them up and there's no way to get to know when this happened.
+			await Task.Delay(PICTURE_DELAY);
+
+			foreach (var preview in frozen.Where(p => !p._disposed))
+			{
+				preview.SetThumbnailOpacity(0);
+				preview._frozen = true;
+			}
+		}
+
+		private void Arrive()
+		{
+			_previewRect.Step(double.PositiveInfinity);
+			_previewOpacity.Step(double.PositiveInfinity);
+			_preview.Place(_previewRect.Value, _previewOpacity.Value);
+			UpdateThumbnail(_previewRect.Value.Size);
+		}
+
+		private bool TakePicture()
+		{
+			// protected windows would be missing on the picture
+			if (_thumbnail == IntPtr.Zero || (Win32.GetWindowDisplayAffinity(_source, out var affinity) && affinity != 0))
+				return false;
+
+			return _preview.ShowPicture(_previewRect.Value);
+		}
+
+		private void Unfreeze()
+		{
+			_frozen = false;
+			SetThumbnailOpacity(255);
+		}
+
+		private void SetThumbnailOpacity(byte opacity)
+		{
+			if (_thumbnail == IntPtr.Zero)
+				return;
+
+			var props = new DWM_THUMBNAIL_PROPERTIES { dwFlags = (int)(DWM_TNP.DWM_TNP_VISIBLE | DWM_TNP.DWM_TNP_OPACITY), fVisible = opacity > 0, opacity = opacity };
+			NativeMethods.DwmUpdateThumbnailProperties(_thumbnail, ref props);
+		}
+
 		public async Task FadeAsync()
 		{
 			_previewOpacity.Target = 0;
@@ -253,7 +319,13 @@ namespace StageManager
 				elapsed = double.PositiveInfinity;
 
 			if (_followSource && Win32.IsWindowVisible(_source) && !Win32.IsIconic(_source))
-				_previewRect.SetTarget(Win32Helper.GetVisibleBounds(_source));
+			{
+				// resizing would redraw the picture, so ignore differences that can't be seen
+				var bounds = Win32Helper.GetVisibleBounds(_source);
+				var current = _previewRect.Value;
+				if (!_frozen || Math.Abs(bounds.X - current.X) > 2 || Math.Abs(bounds.Y - current.Y) > 2 || Math.Abs(bounds.Width - current.Width) > 2 || Math.Abs(bounds.Height - current.Height) > 2)
+					_previewRect.SetTarget(bounds);
+			}
 
 			_previewRect.Step(elapsed);
 			_previewOpacity.Step(elapsed);
@@ -270,7 +342,7 @@ namespace StageManager
 
 		private void UpdateThumbnail(System.Drawing.Size size)
 		{
-			if (_thumbnail == IntPtr.Zero)
+			if (_thumbnail == IntPtr.Zero || _frozen)
 				return;
 
 			var props = new DWM_THUMBNAIL_PROPERTIES
@@ -299,6 +371,17 @@ namespace StageManager
 			// placements are relative to the working area
 			var screen = System.Windows.Forms.Screen.FromRectangle(bounds);
 			bounds.Offset(screen.WorkingArea.X - screen.Bounds.X, screen.WorkingArea.Y - screen.Bounds.Y);
+
+			if ((placement.Flags & Win32.WPF_RESTORETOMAXIMIZED) != 0)
+				return screen.WorkingArea;
+
+			// resizable windows have invisible borders on all sides but the top, just one pixel of them is visible
+			if (Win32.GetWindowStyleLongPtr(window).HasFlag(Win32.WS.WS_THICKFRAME))
+			{
+				var border = Win32.GetSystemMetric(Win32.SM_CXSIZEFRAME) + Win32.GetSystemMetric(Win32.SM_CXPADDEDBORDER) - 1;
+				bounds = Rectangle.FromLTRB(bounds.Left + border, bounds.Top, bounds.Right - border, bounds.Bottom - border);
+			}
+
 			return bounds;
 		}
 

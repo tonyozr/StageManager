@@ -335,22 +335,26 @@ namespace StageManager
 		{
 			// They all arrive at the same time, but in no particular order. So the first one
 			// shows all of them from bottom to top to keep the order of the windows.
-			var incoming = _transition.Where(t => t.IsIncoming).Select(t => t.Window).ToArray();
-			var shown = new Lazy<HashSet<IWindow>>(() => incoming.Where(show).ToHashSet());
+			var incoming = _transition.Where(t => t.IsIncoming).ToArray();
+			var shown = new Lazy<Task<HashSet<IWindow>>>(async () =>
+			{
+				await WindowDragPreview.FreezeAsync(incoming.Select(t => t.Preview).ToArray());
+				return incoming.Select(t => t.Window).Where(show).ToHashSet();
+			});
 
 			foreach (var (window, preview, isIncoming) in _transition.ToArray())
-				AnimateTransition(window, preview, isIncoming ? w => shown.Value.Contains(w) : null).SafeFireAndForget();
+				AnimateTransition(window, preview, isIncoming ? async w => (await shown.Value).Contains(w) : null).SafeFireAndForget();
 
 			_transition.Clear();
 		}
 
-		private async Task AnimateTransition(IWindow window, WindowDragPreview preview, Func<IWindow, bool>? show)
+		private async Task AnimateTransition(IWindow window, WindowDragPreview preview, Func<IWindow, Task<bool>>? show)
 		{
 			try
 			{
 				_flyingWindows.Add(window.Handle);
 
-				if (show is null || !await preview.EnterAsync(() => Task.FromResult(show(window))))
+				if (show is null || !await preview.EnterAsync(() => show(window)))
 					await FlyToSidebar(preview, window);
 			}
 			finally
@@ -448,6 +452,8 @@ namespace StageManager
 
 		private void DisableTransitions(params IntPtr[] windows)
 		{
+			EnableTransitionsLater();
+
 			_windowsWithoutTransitions = windows;
 			foreach (var window in windows)
 				Win32Helper.SetTransitions(window, false);

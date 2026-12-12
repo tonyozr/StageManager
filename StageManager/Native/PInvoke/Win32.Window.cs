@@ -64,6 +64,17 @@ namespace StageManager.Native.PInvoke
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool SetWindowPlacement(IntPtr hwnd, ref WindowPlacement placement);
 
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
+
+        public const int WPF_RESTORETOMAXIMIZED = 0x0002;
+        public const int SM_CXSIZEFRAME = 32;
+        public const int SM_CXPADDEDBORDER = 92;
+
+        [DllImport("user32.dll", EntryPoint = "GetSystemMetrics")]
+        public static extern int GetSystemMetric(int index);
+
         public const uint WM_NCHITTEST = 0x0084;
         public const int HTMINBUTTON = 8;
         public const uint SMTO_ABORTIFHUNG = 0x0002;

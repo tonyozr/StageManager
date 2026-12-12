@@ -1,6 +1,7 @@
 using StageManager.Native.Interop;
 using StageManager.Native.PInvoke;
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
@@ -77,7 +78,7 @@ namespace StageManager
 		{
 			foreach (var spring in _springs)
 			{
-				spring.Frequency = 28;
+				spring.Frequency = 32;
 				spring.Damping = 1;
 			}
 		}
@@ -103,6 +104,7 @@ namespace StageManager
 		private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
 		private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
 		private const int DWMWCP_ROUND = 2;
+		private const int DWMWCP_DONOTROUND = 1;
 
 		/// <summary>
 		/// Creates a window to highlight others with the accent color
@@ -116,8 +118,11 @@ namespace StageManager
 			return new OverlayForm(System.Drawing.Color.FromArgb(Brighten(accent.R), Brighten(accent.G), Brighten(accent.B)));
 		}
 
+		private Bitmap? _picture;
+
 		public OverlayForm(System.Drawing.Color color)
 		{
+			SetStyle(System.Windows.Forms.ControlStyles.AllPaintingInWmPaint | System.Windows.Forms.ControlStyles.UserPaint | System.Windows.Forms.ControlStyles.ResizeRedraw, true);
 			AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
 			FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
 			StartPosition = System.Windows.Forms.FormStartPosition.Manual;
@@ -148,6 +153,64 @@ namespace StageManager
 			// ignored before Windows 11
 			var round = DWMWCP_ROUND;
 			NativeMethods.DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+		}
+
+		/// <summary>
+		/// Shows what is currently visible on the screen at the given place, which is where this window is
+		/// </summary>
+		public bool ShowPicture(Rectangle bounds)
+		{
+			try
+			{
+				_picture = new Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+				using var graphics = Graphics.FromImage(_picture);
+				graphics.CopyFromScreen(bounds.Location, System.Drawing.Point.Empty, bounds.Size);
+			}
+			catch (Win32Exception)
+			{
+				// not possible while the screen is locked for example
+				_picture?.Dispose();
+				_picture = null;
+				return false;
+			}
+
+			Refresh();
+			return true;
+		}
+
+		public void RemoveShadow()
+		{
+			// windows without rounded corners don't have a shadow either
+			var square = DWMWCP_DONOTROUND;
+			NativeMethods.DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref square, sizeof(int));
+		}
+
+		protected override void OnPaint(System.Windows.Forms.PaintEventArgs e)
+		{
+			if (_picture is null)
+			{
+				e.Graphics.Clear(BackColor);
+				return;
+			}
+
+			e.Graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+			if (_picture.Size == ClientSize)
+				e.Graphics.DrawImageUnscaled(_picture, 0, 0);
+			else
+				e.Graphics.DrawImage(_picture, ClientRectangle);
+		}
+
+		protected override void OnPaintBackground(System.Windows.Forms.PaintEventArgs e)
+		{
+			// everything is done in OnPaint to avoid flickering
+		}
+
+		protected override void Dispose(bool disposing)
+		{
+			base.Dispose(disposing);
+
+			if (disposing)
+				_picture?.Dispose();
 		}
 
 		/// <summary>
