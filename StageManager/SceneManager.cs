@@ -18,6 +18,12 @@ namespace StageManager
 		private Scene _current;
 		private bool _suspend = false;
 		private Guid? _reentrancyLockSceneId;
+		private DateTime _ignoreDesktopFocusUntil;
+
+		// more windows than that are switched without animations
+		private const int MAX_ANIMATED_WINDOWS = 12;
+
+		private readonly HashSet<IntPtr> _minimizedByManager = new HashSet<IntPtr>();
 
 		public event EventHandler<SceneChangedEventArgs> SceneChanged;
 		public event EventHandler<CurrentSceneSelectionChangedEventArgs> CurrentSceneSelectionChanged;
@@ -25,6 +31,30 @@ namespace StageManager
 		private IWindowStrategy WindowStrategy { get; } = new NormalizeAndMinimizeWindowStrategy(); // new WindowNormalizeStrategy/OpacityWindowStrategy/ShowAndHideWindowStrategy
 
 		public WindowsManager WindowsManager { get; }
+
+		public ISceneTransition? Transition { get; set; }
+
+		/// <summary>
+		/// True if the window is minimized because its scene is not the current one, in contrast to being minimized by the user
+		/// </summary>
+		public bool IsMinimizedByManager(IWindow window) => _minimizedByManager.Contains(window.Handle);
+
+		private void ShowWindow(IWindow window)
+		{
+			_minimizedByManager.Remove(window.Handle);
+			WindowStrategy.Show(window);
+		}
+
+		private void HideWindow(IWindow window)
+		{
+			_minimizedByManager.Add(window.Handle);
+			WindowStrategy.Hide(window);
+		}
+
+		/// <summary>
+		/// The current scene or null if there is none or if all of its windows were closed
+		/// </summary>
+		public Scene? CurrentScene => _current?.Windows.Any() == true ? _current : null;
 
 		public SceneManager(WindowsManager windowsManager)
 		{
@@ -61,6 +91,9 @@ namespace StageManager
 
 		private void WindowsManager_WindowUpdated(IWindow window, WindowUpdateType type)
 		{
+			if (type == WindowUpdateType.MinimizeEnd && !window.IsMinimized)
+				_minimizedByManager.Remove(window.Handle);
+
 			if (_suspend)
 				return;
 
@@ -76,12 +109,18 @@ namespace StageManager
 			if (!_desktop.HasDesktopView)
 				_desktop.TrySetDesktopView(e);
 
+			// the desktop gets the focus if there's no window while switching the scenes
+			if (DateTime.UtcNow < _ignoreDesktopFocusUntil)
+				return;
+
 			if (_desktop.HasDesktopView && _desktop.DesktopViewHandle == e)
 				SwitchTo(null).SafeFireAndForget();
 		}
 
 		private void WindowsManager_WindowDestroyed(IWindow window)
 		{
+			_minimizedByManager.Remove(window.Handle);
+
 			var scene = FindSceneForWindow(window);
 
 			if (scene is not null)
@@ -186,6 +225,16 @@ namespace StageManager
 
 				var otherWindows = GetSceneableWindows().Except(scene?.Windows ?? Array.Empty<IWindow>()).ToArray();
 
+				var incoming = scene?.Windows.Where(w => w.IsMinimized).ToArray() ?? Array.Empty<IWindow>();
+				var outgoing = otherWindows.Where(w => !w.IsMinimized && Win32.IsWindowVisible(w.Handle)).ToArray();
+				var animatedWindows = incoming.Length + outgoing.Length;
+				var transition = animatedWindows > 0 && animatedWindows <= MAX_ANIMATED_WINDOWS && System.Windows.SystemParameters.ClientAreaAnimation ? Transition : null;
+
+				transition?.Prepare(incoming, outgoing);
+
+				if (transition is object && incoming.Length > 0)
+					_ignoreDesktopFocusUntil = DateTime.UtcNow.AddMilliseconds(700);
+
 				var prior = _current;
 				_current = scene;
 
@@ -195,13 +244,24 @@ namespace StageManager
 				if (scene is object)
 				{
 					foreach (var w in scene.Windows)
-						WindowStrategy.Show(w);
+					{
+						// the transition shows the others as soon as they arrive
+						if (transition is null || !incoming.Contains(w))
+							ShowWindow(w);
+					}
 				}
 
 				foreach (var o in otherWindows)
-					WindowStrategy.Hide(o);
+				{
+					if (transition is null)
+						HideWindow(o);
+					else
+						Win32Helper.WithoutTransitions(o.Handle, () => HideWindow(o));
+				}
 
 				CurrentSceneSelectionChanged?.Invoke(this, new CurrentSceneSelectionChangedEventArgs(prior, _current));
+
+				transition?.Run(w => ShowIncomingWindow(w, scene, incoming));
 
 				if (scene is null)
 					_desktop.ShowIcons();
@@ -212,6 +272,20 @@ namespace StageManager
 			{
 				_suspend = false;
 			}
+		}
+
+		private bool ShowIncomingWindow(IWindow window, Scene? scene, IWindow[] incoming)
+		{
+			if (scene is null || !scene.Equals(_current) || !scene.Windows.Contains(window))
+				return false;
+
+			Win32Helper.WithoutTransitions(window.Handle, () => ShowWindow(window));
+
+			// the windows arrive from bottom to top, but never cover the one the user just activated
+			var foreground = Win32.GetForegroundWindow();
+			var insertAfter = scene.Windows.Except(incoming).Any(w => w.Handle == foreground) ? foreground : IntPtr.Zero;
+			Win32.SetWindowPos(window.Handle, insertAfter, 0, 0, 0, 0, Win32.SetWindowPosFlags.IgnoreMove | Win32.SetWindowPosFlags.IgnoreResize | Win32.SetWindowPosFlags.DoNotActivate);
+			return true;
 		}
 
 		public Task MoveWindow(Scene sourceScene, IWindow window, Scene targetScene)
@@ -237,16 +311,12 @@ namespace StageManager
 
 				if (targetScene.Equals(_current))
 				{
-					WindowStrategy.Show(window);
+					Win32Helper.WithoutTransitions(window.Handle, () => ShowWindow(window));
 					window.Focus();
 				}
 				else
 				{
-					WindowStrategy.Hide(window);
-
-					// reset window position after move so that the window is back at the starting position on the new scene
-					if (window is WindowsWindow w && w.PopLastLocation() is IWindowLocation l)
-						Win32.SetWindowPos(window.Handle, IntPtr.Zero, l.X, l.Y, 0, 0, Win32.SetWindowPosFlags.IgnoreResize);
+					HideMovedWindow(window);
 				}
 
 				return Task.CompletedTask;
@@ -255,6 +325,64 @@ namespace StageManager
 			{
 				_suspend = false;
 			}
+		}
+
+		private void HideMovedWindow(IWindow window)
+		{
+			// minimized by the user, its location didn't change
+			if (window.IsMinimized)
+				return;
+
+			Win32Helper.WithoutTransitions(window.Handle, () => HideWindow(window));
+
+			// reset window position after move so that the window is back at the starting position on the new scene
+			(window as WindowsWindow)?.ResetToLastLocation();
+		}
+
+		/// <summary>
+		/// Takes a window out of the current scene
+		/// </summary>
+		/// <param name="targetScene">The scene to move the window to or null to give it a scene on its own</param>
+		public async Task ReturnWindow(IWindow window, Scene? targetScene)
+		{
+			var sourceScene = FindSceneForWindow(window);
+
+			if (sourceScene is null || !sourceScene.Equals(CurrentScene) || sourceScene.Equals(targetScene))
+				return;
+
+			if (targetScene is object)
+			{
+				await MoveWindow(sourceScene, window, targetScene);
+			}
+			else if (sourceScene.Windows.Count() > 1)
+			{
+				try
+				{
+					_suspend = true;
+
+					sourceScene.Remove(window);
+					SceneChanged?.Invoke(this, new SceneChangedEventArgs(sourceScene, window, ChangeType.Updated));
+
+					var scene = new Scene(GetWindowGroupKey(window), window);
+					_scenes.Add(scene);
+					SceneChanged?.Invoke(this, new SceneChangedEventArgs(scene, window, ChangeType.Created));
+
+					HideMovedWindow(window);
+				}
+				finally
+				{
+					_suspend = false;
+				}
+			}
+			else
+			{
+				// the window already has a scene on its own, which goes back as a whole
+				HideMovedWindow(window);
+			}
+
+			// nothing left
+			if (CurrentScene is null || CurrentScene.Windows.All(w => w.Handle == window.Handle))
+				await SwitchTo(null);
 		}
 
 		public async Task MoveWindow(IntPtr handle, Scene targetScene)
@@ -270,13 +398,13 @@ namespace StageManager
 
 		public async Task PopWindowFrom(Scene sourceScene)
 		{
-			if (sourceScene is null || _current is null || sourceScene.Equals(_current))
+			if (sourceScene is null || CurrentScene is not Scene targetScene || sourceScene.Equals(targetScene))
 				return;
 
 			var window = sourceScene.Windows.LastOrDefault();
 
 			if (window is object)
-				await MoveWindow(sourceScene, window, _current).ConfigureAwait(false);
+				await MoveWindow(sourceScene, window, targetScene).ConfigureAwait(false);
 		}
 
 		private IEnumerable<IWindow> GetSceneableWindows() => WindowsManager?.Windows?.Where(w => !string.IsNullOrEmpty(w.ProcessFileName) && !string.IsNullOrEmpty(w.Title));

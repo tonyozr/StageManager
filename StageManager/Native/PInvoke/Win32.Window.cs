@@ -45,6 +45,32 @@ namespace StageManager.Native.PInvoke
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hwnd, ref Rect rectangle);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WindowPlacement
+        {
+            public int Length;
+            public int Flags;
+            public int ShowCmd;
+            public System.Drawing.Point MinPosition;
+            public System.Drawing.Point MaxPosition;
+            public Rect NormalPosition;
+        }
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetWindowPlacement(IntPtr hwnd, ref WindowPlacement placement);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetWindowPlacement(IntPtr hwnd, ref WindowPlacement placement);
+
+        public const uint WM_NCHITTEST = 0x0084;
+        public const int HTMINBUTTON = 8;
+        public const uint SMTO_ABORTIFHUNG = 0x0002;
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
         [Flags()]
         public enum SetWindowPosFlags : uint
         {

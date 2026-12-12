@@ -9,13 +9,20 @@
     d:DesignHeight="450"
     d:DesignWidth="800">
     <Grid>
-        <Border>
-            <Border.Effect>
-                <DropShadowEffect
-                    BlurRadius="20" />
-            </Border.Effect>
-            <Rectangle
-                Fill="White" />
-        </Border>
+        <!-- just the shadow, the thumbnail itself is drawn below this window and has to shine through -->
+        <Grid
+            x:Name="shadow">
+            <Border>
+                <Border.Effect>
+                    <DropShadowEffect
+                        BlurRadius="20" />
+                </Border.Effect>
+                <Rectangle
+                    Fill="Black" />
+            </Border>
+        </Grid>
+        <!-- almost transparent, but still receives mouse events -->
+        <Rectangle
+            Fill="#01000000" />
     </Grid>
 </UserControl>

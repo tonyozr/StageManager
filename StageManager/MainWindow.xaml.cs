@@ -23,22 +23,23 @@ namespace StageManager
 	/// <summary>
 	/// Interaction logic for MainWindow.xaml
 	/// </summary>
-	public partial class MainWindow : Window
+	public partial class MainWindow : Window, ISceneTransition
 	{
 		private const int TIMERINTERVAL_MILLISECONDS = 500;
 		private const int MAX_SCENES = 6;
 		private const string APP_NAME = "StageManager";
 		private IntPtr _thisHandle;
+		private ThumbnailHost _thumbnailHost;
 		private TaskPoolGlobalHook _hook;
 		private WindowMode _mode;
 		private double _lastWidth;
 		private Timer _overlapCheckTimer;
 		private Point _mouse = new Point(0, 0);
 		private SceneModel _removedCurrentScene;
-		private SceneModel _mouseDownScene;
 
-		public bool EnableWindowDropToScene = false;
+		public bool EnableWindowDropToScene = true;
 		public bool EnableWindowPullToScene = true;
+		public bool EnableMinimizeToSidebar = true;
 
 		public MainWindow()
 		{
@@ -61,13 +62,22 @@ namespace StageManager
 			StartHook();	
 		}
 
+		protected override void OnSourceInitialized(EventArgs e)
+		{
+			base.OnSourceInitialized(e);
+
+			_thumbnailHost = new ThumbnailHost(this);
+			DwmThumbnail.HostHandle = _thumbnailHost.Handle;
+		}
+
 		protected override void OnClosed(EventArgs e)
 		{
 			StopHook();
 
 			trayIcon.Dispose();
 
-			SceneManager.Stop();
+			// null if this is a second instance, which is shut down right away
+			SceneManager?.Stop();
 
 			base.OnClosed(e);
 
@@ -82,10 +92,13 @@ namespace StageManager
 
 			var windowsManager = new WindowsManager();
 			SceneManager = new SceneManager(windowsManager);
+			SceneManager.Transition = this;
 			await SceneManager.Start().ConfigureAwait(true);
 
 			SceneManager.SceneChanged += SceneManager_SceneChanged;
 			SceneManager.CurrentSceneSelectionChanged += SceneManager_CurrentSceneSelectionChanged;
+			windowsManager.WindowUpdated += WindowsManager_WindowUpdated;
+			windowsManager.WindowDestroyed += WindowsManager_WindowDestroyed;
 
 			AddInitialScenes();
 
@@ -166,60 +179,6 @@ namespace StageManager
 			});
 		}
 
-		private void OnMousePressed(object? sender, MouseHookEventArgs e)
-		{
-			// if it's allowed to drag windows into scenes, we cannot hide the scenes
-			if (EnableWindowDropToScene)
-				_overlapCheckTimer.Change(TimeSpan.Zero, TimeSpan.Zero);
-
-			var foregroundWindow = Win32.GetForegroundWindow();
-			if (foregroundWindow != _thisHandle)
-				return;
-
-			if (EnableWindowPullToScene)
-			{
-				var screenPoint = new Point(e.Data.X, e.Data.Y);
-				this.Dispatcher.Invoke(() =>
-				{
-					_mouseDownScene = FindSceneByPoint(screenPoint);
-				});
-			}
-		}
-
-		private void OnMouseReleased(object? sender, MouseHookEventArgs e)
-		{
-			// if it's allowed to drag windows into scenes, we cannot hide the scenes
-			if (EnableWindowDropToScene)
-			{
-				_overlapCheckTimer.Change(0, TIMERINTERVAL_MILLISECONDS);
-
-				var foregroundWindow = Win32.GetForegroundWindow();
-
-				if (foregroundWindow == _thisHandle)
-					return;
-
-				var screenPoint = new Point(e.Data.X, e.Data.Y);
-				this.Dispatcher.Invoke(() =>
-				{
-					var sceneModel = FindSceneByPoint(screenPoint);
-
-					if (sceneModel is object)
-						SceneManager.MoveWindow(foregroundWindow, sceneModel.Scene).SafeFireAndForget();
-				});
-			}
-
-			if (EnableWindowPullToScene)
-			{
-				if (e.Data.X > _lastWidth && _mouseDownScene is object)
-				{
-					this.Dispatcher.Invoke(() =>
-					{
-						SceneManager.PopWindowFrom(_mouseDownScene.Scene).SafeFireAndForget();
-					});
-				}
-			}
-		}
-
 		private SceneModel FindSceneByPoint(Point p)
 		{
 			var thisWindow = new WindowsWindow(_thisHandle);
@@ -256,7 +215,7 @@ namespace StageManager
 
 		public ObservableCollection<SceneModel> Scenes { get; } = new ObservableCollection<SceneModel>();
 
-		public IEnumerable<SceneModel> AllScenes => Scenes.Union(new[] { _removedCurrentScene });
+		public IEnumerable<SceneModel> AllScenes => Scenes.Union(new[] { _removedCurrentScene }).Where(s => s is not null);
 
 		public ICommand SwitchSceneCommand { get; }
 
@@ -302,18 +261,20 @@ namespace StageManager
 		{
 			_hook = new TaskPoolGlobalHook();
 
+			_hook.MouseMoved += _hook_MouseMoved;
 			_hook.MousePressed += OnMousePressed;
 			_hook.MouseReleased += OnMouseReleased;
-			_hook.MouseMoved += _hook_MouseMoved;
+			_hook.KeyPressed += OnKeyPressed;
 
 			Task.Run(_hook.Run);
 		}
 
 		private void StopHook()
 		{
+			_hook.MouseMoved -= _hook_MouseMoved;
 			_hook.MousePressed -= OnMousePressed;
 			_hook.MouseReleased -= OnMouseReleased;
-			_hook.MouseMoved -= _hook_MouseMoved;
+			_hook.KeyPressed -= OnKeyPressed;
 
 			try
 			{
@@ -343,6 +304,10 @@ namespace StageManager
 
 		private void UpdateModeByWindows(IEnumerable<IWindow> windows)
 		{
+			// keep the sidebar in place while windows are dragged from or to it
+			if (_dragPreview is object || _movingWindow is object || _flyingWindows.Count > 0)
+				return;
+
 			bool doesOverlap(IWindowLocation loc) => loc.State == Native.Window.WindowState.Maximized || (loc.State == Native.Window.WindowState.Normal && (loc.X * 2) < _lastWidth);
 
 			var anyOverlappingWindows = windows.Any(w => doesOverlap(w.Location));

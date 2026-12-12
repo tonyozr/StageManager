@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 namespace StageManager.Native.PInvoke
 {
@@ -20,7 +21,9 @@ namespace StageManager.Native.PInvoke
 
         public static bool IsAppWindow(IntPtr hwnd)
         {
-            return (Win32.IsWindowVisible(hwnd) || Win32.IsIconic(hwnd)) &&
+            // Regular minimized windows are still "visible" (WS_VISIBLE), so a window that is iconic
+            // but not visible is hidden on purpose, e.g. background apps living in the tray
+            return Win32.IsWindowVisible(hwnd) &&
                    !Win32.GetWindowExStyleLongPtr(hwnd).HasFlag(Win32.WS_EX.WS_EX_NOACTIVATE) &&
                    !Win32.GetWindowStyleLongPtr(hwnd).HasFlag(Win32.WS.WS_CHILD);
         }
@@ -60,6 +63,48 @@ namespace StageManager.Native.PInvoke
 
             return hWndTry == hWnd;
             */
+        }
+
+        /// <summary>
+        /// Switches the system's own animations for a single window, like the one for minimizing it to the taskbar
+        /// </summary>
+        public static void SetTransitions(IntPtr hwnd, bool enabled)
+        {
+            var disabled = enabled ? 0 : 1;
+            Interop.NativeMethods.DwmSetWindowAttribute(hwnd, (int)Win32.DwmWindowAttribute.DWMWA_TRANSITIONS_FORCEDISABLED, ref disabled, sizeof(int));
+        }
+
+        public static async Task RestoreTransitionsLater(IntPtr hwnd)
+        {
+            await Task.Delay(700).ConfigureAwait(false);
+            SetTransitions(hwnd, true);
+        }
+
+        /// <summary>
+        /// Runs an action which shows or hides a window without the system's own animation
+        /// </summary>
+        public static void WithoutTransitions(IntPtr hwnd, Action action)
+        {
+            SetTransitions(hwnd, false);
+            try
+            {
+                action();
+            }
+            finally
+            {
+                _ = RestoreTransitionsLater(hwnd);
+            }
+        }
+
+        /// <summary>
+        /// Gets the bounds of a window without its invisible resize borders, which GetWindowRect includes
+        /// </summary>
+        public static System.Drawing.Rectangle GetVisibleBounds(IntPtr hwnd)
+        {
+            if (Win32.DwmGetWindowAttribute(hwnd, (int)Win32.DwmWindowAttribute.DWMWA_EXTENDED_FRAME_BOUNDS, out Win32.Rect rect, Marshal.SizeOf<Win32.Rect>()) != 0)
+                Win32.GetWindowRect(hwnd, ref rect);
+
+            return System.Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
         }
 
         public static void ForceForegroundWindow(IntPtr hWnd)

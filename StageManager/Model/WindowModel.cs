@@ -3,6 +3,7 @@ using StageManager.Native.Window;
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -20,6 +21,7 @@ namespace StageManager.Model
 
 		private IWindow _window;
 		private ImageSource _iconSource;
+		private int _iconRetries;
 
 		public event PropertyChangedEventHandler PropertyChanged;
 
@@ -79,7 +81,35 @@ namespace StageManager.Model
 			//}
 		}
 
-		public ImageSource Icon => _iconSource ??= IconToImageSource((Window as WindowsWindow).ExtractIcon());
+		public ImageSource Icon
+		{
+			get
+			{
+				if (_iconSource is object)
+					return _iconSource;
+
+				var isStoreApp = Window.Class == "ApplicationFrameWindow";
+				if (isStoreApp)
+				{
+					_iconSource = AppIcon.FromWindow(Handle);
+
+					// a window that was just opened might not be assigned to its app yet
+					if (_iconSource is null && _iconRetries++ < 5)
+					{
+						_ = RetryIcon();
+						return null;
+					}
+				}
+
+				return _iconSource ??= IconToImageSource((Window as WindowsWindow).ExtractIcon());
+			}
+		}
+
+		private async Task RetryIcon()
+		{
+			await Task.Delay(500);
+			RaisePropertyChanged(nameof(Icon));
+		}
 
 		public IWindow Window
 		{

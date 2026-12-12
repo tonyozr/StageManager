@@ -15,7 +15,69 @@ namespace StageManager
 		{
 			InitializeComponent();
 			LayoutUpdated += DwmThumbnail_LayoutUpdated;
+			SizeChanged += (_, e) => shadow.Clip = new CombinedGeometry(GeometryCombineMode.Exclude,
+				new RectangleGeometry(new Rect(-50, -50, e.NewSize.Width + 100, e.NewSize.Height + 100)),
+				new RectangleGeometry(new Rect(e.NewSize)));
+			Loaded += (_, _) =>
+			{
+				AnimationFrame -= UpdateThumbnailProperties;
+				AnimationFrame += UpdateThumbnailProperties;
+			};
+			Unloaded += (_, _) => AnimationFrame -= UpdateThumbnailProperties;
 		}
+
+		/// <summary>
+		/// The window to draw the thumbnails in, which has to have the same bounds as the one containing this element.
+		/// Thumbnails are always on top of the content of their window, so they need another one to show something above them.
+		/// </summary>
+		public static IntPtr HostHandle { get; set; }
+
+		private static event Action? AnimationFrame;
+		private static DateTime _trackAnimationsUntil;
+		private static bool _isTrackingAnimations;
+
+		/// <summary>
+		/// The thumbnails are drawn by the DWM on top of the window, so they don't follow render transforms on their own.
+		/// This keeps them in sync with running animations for the given time.
+		/// </summary>
+		public static void TrackAnimations(TimeSpan duration)
+		{
+			var until = DateTime.UtcNow + duration;
+			if (until > _trackAnimationsUntil)
+				_trackAnimationsUntil = until;
+
+			if (_isTrackingAnimations)
+				return;
+
+			_isTrackingAnimations = true;
+			CompositionTarget.Rendering += OnAnimationFrame;
+		}
+
+		public static void RefreshAll() => AnimationFrame?.Invoke();
+
+		private static void OnAnimationFrame(object? sender, EventArgs e)
+		{
+			AnimationFrame?.Invoke();
+
+			// being subscribed forces WPF to render continuously
+			if (DateTime.UtcNow > _trackAnimationsUntil)
+			{
+				CompositionTarget.Rendering -= OnAnimationFrame;
+				_isTrackingAnimations = false;
+			}
+		}
+
+		/// <summary>
+		/// The opacity of the window previews within an element, as they ignore <see cref="UIElement.Opacity"/>
+		/// </summary>
+		public static readonly DependencyProperty PreviewOpacityProperty = DependencyProperty.RegisterAttached("PreviewOpacity",
+			   typeof(double),
+			   typeof(DwmThumbnail),
+			   new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.Inherits));
+
+		public static double GetPreviewOpacity(DependencyObject element) => (double)element.GetValue(PreviewOpacityProperty);
+
+		public static void SetPreviewOpacity(DependencyObject element, double value) => element.SetValue(PreviewOpacityProperty, value);
 
 		private IntPtr _dwmThumbnail;
 		private Window _window;
@@ -61,6 +123,9 @@ namespace StageManager
 				UpdateThumbnailProperties();
 			}
 
+			if (e.Property == PreviewOpacityProperty)
+				UpdateThumbnailProperties();
+
 			if (nameof(IsVisible).Equals(e.Property.Name) && !(bool)e.NewValue && _dwmThumbnail != IntPtr.Zero)
 			{
 				NativeMethods.DwmUnregisterThumbnail(_dwmThumbnail);
@@ -81,7 +146,7 @@ namespace StageManager
 
 		private void StartCapture()
 		{
-			var windowHandle = new System.Windows.Interop.WindowInteropHelper(FindWindow()).Handle;
+			var windowHandle = HostHandle != IntPtr.Zero ? HostHandle : new System.Windows.Interop.WindowInteropHelper(FindWindow()).Handle;
 
 			var hr = NativeMethods.DwmRegisterThumbnail(windowHandle, PreviewHandle, out _dwmThumbnail);
 			if (hr != 0)
@@ -92,12 +157,13 @@ namespace StageManager
 
 		private void UpdateThumbnailProperties()
 		{
-			if (_dwmThumbnail == IntPtr.Zero)
+			// properties also change while the element is being removed from the window
+			if (_dwmThumbnail == IntPtr.Zero || FindWindow() is not Window window || !IsDescendantOf(window))
 				return;
 
 			var dpi = GetDpiScaleFactor();
 
-			var previewBounds = BoundsRelativeTo(this, FindWindow());
+			var previewBounds = BoundsRelativeTo(this, window);
 
 			var thumbnailRect = new RECT
 			{
@@ -111,7 +177,7 @@ namespace StageManager
 			{
 				fVisible = true,
 				dwFlags = (int)(DWM_TNP.DWM_TNP_VISIBLE | DWM_TNP.DWM_TNP_OPACITY | DWM_TNP.DWM_TNP_RECTDESTINATION | DWM_TNP.DWM_TNP_SOURCECLIENTAREAONLY),
-				opacity = 255,
+				opacity = (byte)(255 * Math.Clamp(GetPreviewOpacity(this), 0, 1)),
 				rcDestination = thumbnailRect,
 				fSourceClientAreaOnly = true
 			};

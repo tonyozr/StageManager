@@ -80,7 +80,7 @@ namespace StageManager.Native
 			_currentProcessId = currentProcess.Id;
 			_currentProcessWindowHandle = currentProcess.MainWindowHandle;
 
-			Win32.SetWinEventHook(Win32.EVENT_CONSTANTS.EVENT_OBJECT_DESTROY, Win32.EVENT_CONSTANTS.EVENT_OBJECT_SHOW, IntPtr.Zero, _hookDelegate, 0, 0, 0);
+			Win32.SetWinEventHook(Win32.EVENT_CONSTANTS.EVENT_OBJECT_DESTROY, Win32.EVENT_CONSTANTS.EVENT_OBJECT_HIDE, IntPtr.Zero, _hookDelegate, 0, 0, 0);
 			Win32.SetWinEventHook(Win32.EVENT_CONSTANTS.EVENT_OBJECT_CLOAKED, Win32.EVENT_CONSTANTS.EVENT_OBJECT_UNCLOAKED, IntPtr.Zero, _hookDelegate, 0, 0, 0);
 			Win32.SetWinEventHook(Win32.EVENT_CONSTANTS.EVENT_SYSTEM_MINIMIZESTART, Win32.EVENT_CONSTANTS.EVENT_SYSTEM_MINIMIZEEND, IntPtr.Zero, _hookDelegate, 0, 0, 0);
 			Win32.SetWinEventHook(Win32.EVENT_CONSTANTS.EVENT_SYSTEM_MOVESIZESTART, Win32.EVENT_CONSTANTS.EVENT_SYSTEM_MOVESIZEEND, IntPtr.Zero, _hookDelegate, 0, 0, 0);
@@ -168,6 +168,7 @@ namespace StageManager.Native
 					case Win32.EVENT_CONSTANTS.EVENT_OBJECT_DESTROY:
 						UnregisterWindow(hwnd);
 						break;
+					case Win32.EVENT_CONSTANTS.EVENT_OBJECT_HIDE: // e.g. apps closing to the tray
 					case Win32.EVENT_CONSTANTS.EVENT_OBJECT_CLOAKED:
 						UpdateWindow(hwnd, WindowUpdateType.Hide);
 						break;
@@ -222,6 +223,7 @@ namespace StageManager.Native
 					window.WindowUpdated += (sender) => HandleWindowUpdated(sender);
 					window.WindowClosed += (sender) => HandleWindowClosed(sender);
 
+					window.UpdateVisibleBounds();
 					_windows[handle] = window;
 
 					if (emitEvent)
@@ -259,9 +261,12 @@ namespace StageManager.Native
 			{
 				RegisterWindow(handle);
 			}
-			else if (type == WindowUpdateType.Hide && _windows.ContainsKey(handle))
+			else if (type == WindowUpdateType.Hide)
 			{
-				var window = _windows[handle];
+				// untracked windows being hidden (menus, tooltips, the desktop icons) must not be treated as focus changes
+				if (!_windows.TryGetValue(handle, out var window))
+					return;
+
 				if (!window.DidManualHide)
 				{
 					UnregisterWindow(handle);
@@ -316,9 +321,10 @@ namespace StageManager.Native
 			if (!_active)
 				return;
 
-			if (_mouseMoveWindow != null && _windows.ContainsKey(handle))
+			if (_windows.TryGetValue(handle, out var window))
 			{
-				var window = _windows[handle];
+				window.UpdateVisibleBounds();
+
 				if (_mouseMoveWindow == window)
 					WindowUpdated?.Invoke(window, WindowUpdateType.Move);
 			}

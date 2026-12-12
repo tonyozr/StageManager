@@ -115,6 +115,17 @@ namespace StageManager.Native
 			}
 		}
 
+		/// <summary>
+		/// The bounds of the window on the screen. If it is minimized, those before it was minimized.
+		/// </summary>
+		public Rectangle VisibleBounds { get; private set; }
+
+		public void UpdateVisibleBounds()
+		{
+			if (!IsMinimized && Win32.IsWindowVisible(_handle))
+				VisibleBounds = Win32Helper.GetVisibleBounds(_handle);
+		}
+
 		public void StoreLastLocation()
 		{
 			_lastLocation = Location;
@@ -125,6 +136,29 @@ namespace StageManager.Native
 			var value = _lastLocation;
 			_lastLocation = null;
 			return value;
+		}
+
+		/// <summary>
+		/// Lets a minimized window be restored at the location it had before it was moved
+		/// </summary>
+		public void ResetToLastLocation()
+		{
+			if (PopLastLocation() is not IWindowLocation { State: WindowState.Normal } location || !IsMinimized)
+				return;
+
+			var placement = new Win32.WindowPlacement { Length = Marshal.SizeOf<Win32.WindowPlacement>() };
+			if (!Win32.GetWindowPlacement(_handle, ref placement))
+				return;
+
+			// placements are relative to the working area
+			var bounds = new Rectangle(location.X, location.Y, location.Width, location.Height);
+			var screen = System.Windows.Forms.Screen.FromRectangle(bounds);
+			bounds.Offset(screen.Bounds.X - screen.WorkingArea.X, screen.Bounds.Y - screen.WorkingArea.Y);
+
+			placement.ShowCmd = (int)Win32.SW.SW_SHOWMINNOACTIVE;
+			placement.NormalPosition = new Win32.Rect { Left = bounds.Left, Top = bounds.Top, Right = bounds.Right, Bottom = bounds.Bottom };
+			Win32.SetWindowPlacement(_handle, ref placement);
+			VisibleBounds = Rectangle.Empty;
 		}
 
 		public Rectangle Offset
