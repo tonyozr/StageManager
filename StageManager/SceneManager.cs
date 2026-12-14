@@ -143,7 +143,18 @@ namespace StageManager
 
 		public Scene FindSceneForWindow(IntPtr handle) => _scenes?.FirstOrDefault(s => s.Windows.Any(w => w.Handle == handle));
 
-		private Scene FindSceneForProcess(string processName) => _scenes.FirstOrDefault(s => string.Equals(s.Key, processName, StringComparison.OrdinalIgnoreCase));
+		/// <summary>
+		/// Finds the scene that already holds windows of the same app, preferring the current scene.
+		/// Scene keys are not reliable for that because windows can be moved between scenes.
+		/// </summary>
+		private Scene FindSceneForProcess(IWindow window)
+		{
+			var candidates = _scenes
+				.Where(s => s.Windows.Any(w => w.Handle != window.Handle && string.Equals(w.ProcessName, window.ProcessName, StringComparison.OrdinalIgnoreCase)))
+				.ToArray();
+
+			return candidates.FirstOrDefault(s => s.Equals(_current)) ?? candidates.FirstOrDefault();
+		}
 
 		private async void WindowsManager_WindowCreated(IWindow window, bool firstCreate)
 		{
@@ -155,9 +166,19 @@ namespace StageManager
 			var scene = FindSceneForWindow(window);
 			if (scene is null)
 			{
-				scene = new Scene(GetWindowGroupKey(window), window);
-				_scenes.Add(scene);
-				SceneChanged?.Invoke(this, new SceneChangedEventArgs(scene, window, ChangeType.Created));
+				scene = FindSceneForProcess(window);
+
+				if (scene is object)
+				{
+					scene.Add(window);
+					SceneChanged?.Invoke(this, new SceneChangedEventArgs(scene, window, ChangeType.Updated));
+				}
+				else
+				{
+					scene = new Scene(GetWindowGroupKey(window), window);
+					_scenes.Add(scene);
+					SceneChanged?.Invoke(this, new SceneChangedEventArgs(scene, window, ChangeType.Created));
+				}
 			}
 
 			await SwitchTo(scene);
@@ -165,18 +186,23 @@ namespace StageManager
 
 		private async Task SwitchToSceneByNewWindow(IWindow window)
 		{
-			var existentScene = FindSceneForProcess(GetWindowGroupKey(window));
-			var scene = existentScene ?? new Scene(window.ProcessName, window);
+			var scene = FindSceneForWindow(window);
 
-			if (existentScene is null)
+			if (scene is null)
 			{
-				_scenes.Add(scene);
-				SceneChanged?.Invoke(this, new SceneChangedEventArgs(scene, window, ChangeType.Created));
-			}
-			else
-			{
-				scene.Add(window);
-				SceneChanged?.Invoke(this, new SceneChangedEventArgs(scene, window, ChangeType.Updated));
+				var existentScene = FindSceneForProcess(window);
+				scene = existentScene ?? new Scene(window.ProcessName, window);
+
+				if (existentScene is null)
+				{
+					_scenes.Add(scene);
+					SceneChanged?.Invoke(this, new SceneChangedEventArgs(scene, window, ChangeType.Created));
+				}
+				else
+				{
+					scene.Add(window);
+					SceneChanged?.Invoke(this, new SceneChangedEventArgs(scene, window, ChangeType.Updated));
+				}
 			}
 
 			await SwitchTo(scene).ConfigureAwait(true);
