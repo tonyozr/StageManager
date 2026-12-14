@@ -92,22 +92,128 @@ namespace StageManager
 
 			_thisHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
 
-			var windowsManager = new WindowsManager();
-			SceneManager = new SceneManager(windowsManager);
-			SceneManager.Transition = this;
-			await SceneManager.Start().ConfigureAwait(true);
+			if (LoadEnabledState())
+				await EnableAsync().ConfigureAwait(true);
+			else
+			{
+				Hide();
+				UpdateTrayIcon();
+			}
+		}
 
-			SceneManager.SceneChanged += SceneManager_SceneChanged;
-			SceneManager.CurrentSceneSelectionChanged += SceneManager_CurrentSceneSelectionChanged;
+		private const string STATE_KEY = @"Software\StageManager";
+		private const string STATE_VALUE = "Enabled";
+
+		private static bool LoadEnabledState()
+		{
+			using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(STATE_KEY);
+			return key?.GetValue(STATE_VALUE) is not int value || value != 0;
+		}
+
+		private static void SaveEnabledState(bool enabled)
+		{
+			using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(STATE_KEY);
+			key.SetValue(STATE_VALUE, enabled ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+		}
+
+		private bool _isEnabled;
+		private System.Drawing.Icon _enabledIcon;
+		private System.Drawing.Icon _disabledIcon;
+
+		private static System.Drawing.Icon CreateGrayIcon(System.Drawing.Icon source)
+		{
+			using var bitmap = source.ToBitmap();
+			for (int y = 0; y < bitmap.Height; y++)
+			{
+				for (int x = 0; x < bitmap.Width; x++)
+				{
+					var c = bitmap.GetPixel(x, y);
+					bitmap.SetPixel(x, y, System.Drawing.Color.FromArgb(c.A * 35 / 100, 90, 90, 90));
+				}
+			}
+
+			return System.Drawing.Icon.FromHandle(bitmap.GetHicon());
+		}
+
+		private void UpdateTrayIcon()
+		{
+			if (_enabledIcon is null)
+			{
+				var stream = Application.GetResourceStream(new Uri("pack://application:,,,/StageManager.ico")).Stream;
+				_enabledIcon = new System.Drawing.Icon(stream);
+				_disabledIcon = CreateGrayIcon(_enabledIcon);
+			}
+
+			trayIcon.Icon = _isEnabled ? _enabledIcon : _disabledIcon;
+			trayIcon.ToolTipText = _isEnabled ? "Enabled" : "Disabled";
+		}
+		private bool _isToggling;
+
+		private async Task EnableAsync()
+		{
+			var windowsManager = new WindowsManager();
+			var sceneManager = new SceneManager(windowsManager);
+			sceneManager.Transition = this;
+			await sceneManager.Start().ConfigureAwait(true);
+
+			sceneManager.SceneChanged += SceneManager_SceneChanged;
+			sceneManager.CurrentSceneSelectionChanged += SceneManager_CurrentSceneSelectionChanged;
 			windowsManager.WindowUpdated += WindowsManager_WindowUpdated;
 			windowsManager.WindowDestroyed += WindowsManager_WindowDestroyed;
 
+			SceneManager = sceneManager;
+			_isEnabled = true;
+			UpdateTrayIcon();
+
 			AddInitialScenes();
+			Show();
 
 			var foreground = Win32.GetForegroundWindow();
 			var foregroundScene = SceneManager.FindSceneForWindow(foreground);
 			if (foregroundScene is object)
 				await SceneManager.SwitchTo(foregroundScene).ConfigureAwait(true);
+		}
+
+		private void Disable()
+		{
+			_isEnabled = false;
+			UpdateTrayIcon();
+
+			var sceneManager = SceneManager;
+			SceneManager = null;
+			sceneManager?.Stop();
+
+			Win32Helper.RestoreAllTransitions();
+
+			Scenes.Clear();
+			_removedCurrentScene = null;
+			Hide();
+		}
+
+		public async void ToggleEnabled()
+		{
+			if (_isToggling)
+				return;
+
+			_isToggling = true;
+			try
+			{
+				if (_isEnabled)
+					Disable();
+				else
+					await EnableAsync().ConfigureAwait(true);
+
+				SaveEnabledState(_isEnabled);
+			}
+			finally
+			{
+				_isToggling = false;
+			}
+		}
+
+		private void TrayIcon_LeftMouseUp(object sender, RoutedEventArgs e)
+		{
+			ToggleEnabled();
 		}
 
 		private void AddInitialScenes()
@@ -295,7 +401,7 @@ namespace StageManager
 			_mouse.X = e.Data.X;
 			_mouse.Y = e.Data.Y;
 
-			if (Mode == WindowMode.OffScreen && e.Data.X <= 44)
+			if (_isEnabled && Mode == WindowMode.OffScreen && e.Data.X <= 44)
 			{
 				Dispatcher.Invoke(() => Mode = WindowMode.Flyover);
 			}
@@ -303,7 +409,11 @@ namespace StageManager
 
 		private void OverlapCheck(object? _)
 		{
-			var currentWindows = SceneManager.GetCurrentWindows().ToArray(); // in case the enumeration changes
+			var sceneManager = SceneManager;
+			if (!_isEnabled || sceneManager is null)
+				return;
+
+			var currentWindows = sceneManager.GetCurrentWindows().ToArray(); // in case the enumeration changes
 			UpdateModeByWindows(currentWindows);
 		}
 

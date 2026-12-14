@@ -47,15 +47,14 @@ namespace StageManager
 
 		private void WaitForExitSignal()
 		{
-			_exitEvent.WaitOne();
-
-			Dispatcher.Invoke(() =>
+			while (_exitEvent.WaitOne())
 			{
-				if (MainWindow is object)
-					MainWindow.Close();
-				else
-					Shutdown();
-			});
+				Dispatcher.Invoke(() =>
+				{
+					if (MainWindow is StageManager.MainWindow main)
+						main.ToggleEnabled();
+				});
+			}
 		}
 
 		protected override void OnExit(ExitEventArgs e)
