@@ -91,9 +91,17 @@ namespace StageManager
 			Environment.Exit(0);
 		}
 
+		private bool _initialStateApplied;
+
 		protected override async void OnContentRendered(EventArgs e)
 		{
 			base.OnContentRendered(e);
+
+			// raised again every time the window is shown after being hidden
+			if (_initialStateApplied)
+				return;
+
+			_initialStateApplied = true;
 
 			_thisHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
 
@@ -193,6 +201,20 @@ namespace StageManager
 			Scenes.Clear();
 			_removedCurrentScene = null;
 			Hide();
+		}
+
+		private static readonly TimeSpan STARTUP_GRACE_PERIOD = TimeSpan.FromSeconds(15);
+		private readonly DateTime _startedAt = DateTime.UtcNow;
+
+		/// <summary>
+		/// Called when the app is started again. Launches right after startup (e.g. duplicate autostart entries) are ignored, so they don't flip the saved state.
+		/// </summary>
+		public void OnRelaunched()
+		{
+			if (DateTime.UtcNow - _startedAt < STARTUP_GRACE_PERIOD)
+				return;
+
+			ToggleEnabled();
 		}
 
 		public async void ToggleEnabled()

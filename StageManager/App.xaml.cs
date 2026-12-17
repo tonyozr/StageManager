@@ -52,7 +52,7 @@ namespace StageManager
 				Dispatcher.Invoke(() =>
 				{
 					if (MainWindow is StageManager.MainWindow main)
-						main.ToggleEnabled();
+						main.OnRelaunched();
 				});
 			}
 		}
