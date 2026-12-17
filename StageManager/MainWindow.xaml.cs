@@ -47,6 +47,8 @@ namespace StageManager
 
 			DataContext = this;
 
+			Microsoft.Win32.SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
+			Microsoft.Win32.SystemEvents.UserPreferenceChanged += SystemEvents_UserPreferenceChanged;
 			_overlapCheckTimer = new Timer(OverlapCheck, null, 2500, TIMERINTERVAL_MILLISECONDS);
 
 			SwitchSceneCommand = new ActionCommand(async model => await SceneManager!.SwitchTo(((SceneModel)model).Scene));
@@ -72,6 +74,9 @@ namespace StageManager
 
 		protected override void OnClosed(EventArgs e)
 		{
+			Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= SystemEvents_DisplaySettingsChanged;
+			Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemEvents_UserPreferenceChanged;
+
 			StopHook();
 
 			trayIcon.Dispose();
@@ -253,10 +258,44 @@ namespace StageManager
 		protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
 		{
 			base.OnRenderSizeChanged(sizeInfo);
+			FitToWorkArea();
+		}
+
+		private void FitToWorkArea()
+		{
 			var area = this.GetMonitorWorkSize();
+			if (area.Height <= 0)
+				return;
+
+			var dpi = VisualTreeHelper.GetDpi(this);
+
 			this.Left = 0;
 			this.Top = 0;
-			this.Height = area.Height;
+			this.Height = area.Height / dpi.DpiScaleY;
+		}
+
+		private void SystemEvents_DisplaySettingsChanged(object? sender, EventArgs e)
+		{
+			// fired on resolution, scaling and monitor changes, sometimes multiple times in a row
+			Dispatcher.BeginInvoke(new Action(RefitToDisplay));
+		}
+
+		private void SystemEvents_UserPreferenceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+		{
+			// the work area changes with the taskbar size or position
+			if (e.Category is Microsoft.Win32.UserPreferenceCategory.Desktop or Microsoft.Win32.UserPreferenceCategory.Window)
+				Dispatcher.BeginInvoke(new Action(RefitToDisplay));
+		}
+
+		private void RefitToDisplay()
+		{
+			// stop a running slide animation, it holds the old position
+			BeginAnimation(LeftProperty, null);
+
+			FitToWorkArea();
+
+			if (Mode == WindowMode.OffScreen)
+				Left = -1 * Width;
 		}
 
 		private void SceneManager_SceneChanged(object sender, SceneChangedEventArgs e)
